@@ -1,0 +1,262 @@
+local Players = game:GetService("Players")
+local Workspace = game:GetService("Workspace")
+local RunService = game:GetService("RunService")
+local Lighting = game:GetService("Lighting")
+local UserInputService = game:GetService("UserInputService")
+local Terrain = Workspace.Terrain
+local Camera = Workspace.CurrentCamera
+local Player = Players.LocalPlayer
+
+local modeSaljuAktif = false
+
+-- ==========================================
+-- 1. PENYIMPANAN DATA ASLI MAP (UNTUK RESTORE SAAT OFF)
+-- ==========================================
+local warnaTerrainAsli = {
+	Grass = Terrain:GetMaterialColor(Enum.Material.Grass),
+	Ground = Terrain:GetMaterialColor(Enum.Material.Ground),
+	LeafyGrass = Terrain:GetMaterialColor(Enum.Material.LeafyGrass),
+	Mud = Terrain:GetMaterialColor(Enum.Material.Mud),
+}
+
+local dataPartAsli = {}
+local dataSurfaceAsli = {}
+
+local lightingAsli = {
+	Ambient = Lighting.Ambient,
+	OutdoorAmbient = Lighting.OutdoorAmbient,
+	Brightness = Lighting.Brightness,
+	ColorShift_Top = Lighting.ColorShift_Top,
+}
+
+local langitAsli = {}
+for _, item in ipairs(Lighting:GetChildren()) do
+	if item:IsA("Atmosphere") or item:IsA("Sky") then
+		table.insert(langitAsli, item:Clone())
+	end
+end
+
+local awanAsli = Terrain:FindFirstChildOfClass("Clouds")
+local dataAwanAsli = awanAsli and {
+	Cover = awanAsli.Cover,
+	Density = awanAsli.Density,
+	Color = awanAsli.Color,
+} or nil
+
+-- ==========================================
+-- 2. FUNGSI UBAH KE SALJU & KEMBALIKAN KE NORMAL
+-- ==========================================
+local function adalahWarnaHijau(warna)
+	local h, s, v = warna:ToHSV()
+	return (h >= 0.18 and h <= 0.45) and (s > 0.25)
+end
+
+local function cekDanSimpanObjek(objek)
+	if objek:IsA("BasePart") then
+		if objek.Parent and objek.Parent:FindFirstChildOfClass("Humanoid") then
+			return false
+		end
+
+		local nama = string.lower(objek.Name)
+		local adalahDaun = string.find(nama, "leaf") 
+			or string.find(nama, "leaves") 
+			or string.find(nama, "foliage") 
+			or string.find(nama, "canopy")
+			or string.find(nama, "bush")
+			or string.find(nama, "daun")
+
+		if objek.Material == Enum.Material.Grass 
+			or objek.Material == Enum.Material.Ground 
+			or objek.Material == Enum.Material.LeafyGrass
+			or adalahDaun
+			or adalahWarnaHijau(objek.Color) then
+			
+			if not dataPartAsli[objek] then
+				dataPartAsli[objek] = {
+					Material = objek.Material,
+					Color = objek.Color,
+					TextureID = objek:IsA("MeshPart") and objek.TextureID or nil
+				}
+			end
+			return true
+		end
+	elseif objek:IsA("SurfaceAppearance") then
+		local induk = objek.Parent
+		if induk and induk:IsA("BasePart") then
+			local namaInduk = string.lower(induk.Name)
+			if string.find(namaInduk, "leaf") or string.find(namaInduk, "leaves") or string.find(namaInduk, "foliage") then
+				if not dataSurfaceAsli[induk] then
+					dataSurfaceAsli[induk] = objek:Clone()
+				end
+				if modeSaljuAktif then
+					objek:Destroy()
+				end
+			end
+		end
+	end
+	return false
+end
+
+local function terapkanSaljuPadaPart(objek)
+	if cekDanSimpanObjek(objek) and modeSaljuAktif then
+		objek.Material = Enum.Material.Snow
+		objek.Color = Color3.fromRGB(245, 248, 255)
+		if objek:IsA("MeshPart") then
+			objek.TextureID = ""
+		end
+	end
+end
+
+Workspace.DescendantAdded:Connect(terapkanSaljuPadaPart)
+
+-- ==========================================
+-- 3. SETUP EFEK HUJAN SALJU TURUN
+-- ==========================================
+local kotakSalju = Instance.new("Part")
+kotakSalju.Name = "PenghasilSaljuClient"
+kotakSalju.Size = Vector3.new(120, 1, 120)
+kotakSalju.Transparency = 1
+kotakSalju.Anchored = true
+kotakSalju.CanCollide = false
+kotakSalju.CanQuery = false
+kotakSalju.CanTouch = false
+kotakSalju.Parent = Workspace
+
+local salju = Instance.new("ParticleEmitter")
+salju.Texture = "rbxassetid://241685484"
+salju.Color = ColorSequence.new(Color3.fromRGB(255, 255, 255))
+salju.Size = NumberSequence.new({
+	NumberSequenceKeypoint.new(0, 0.25),
+	NumberSequenceKeypoint.new(1, 0.15)
+})
+salju.Transparency = NumberSequence.new({
+	NumberSequenceKeypoint.new(0, 0.2),
+	NumberSequenceKeypoint.new(0.8, 0.4),
+	NumberSequenceKeypoint.new(1, 1)
+})
+salju.Lifetime = NumberRange.new(4, 6)
+salju.Rate = 180
+salju.Speed = NumberRange.new(8, 14)
+salju.SpreadAngle = Vector2.new(15, 15)
+salju.EmissionDirection = Enum.NormalId.Bottom
+salju.Acceleration = Vector3.new(2, -1, 1)
+salju.Enabled = false
+salju.Parent = kotakSalju
+
+RunService.RenderStepped:Connect(function()
+	if modeSaljuAktif and Camera then
+		kotakSalju.CFrame = CFrame.new(Camera.CFrame.Position + Vector3.new(0, 35, 0))
+	end
+end)
+
+-- ==========================================
+-- 4. FUNGSI TOGGLE ON / OFF
+-- ==========================================
+local kabutSaljuAktif = nil
+local awanSaljuAktif = nil
+
+local function setModeSalju(aktif)
+	modeSaljuAktif = aktif
+
+	if aktif then
+		Terrain:SetMaterialColor(Enum.Material.Grass, Color3.fromRGB(245, 248, 255))
+		Terrain:SetMaterialColor(Enum.Material.Ground, Color3.fromRGB(235, 240, 250))
+		Terrain:SetMaterialColor(Enum.Material.LeafyGrass, Color3.fromRGB(245, 248, 255))
+		Terrain:SetMaterialColor(Enum.Material.Mud, Color3.fromRGB(220, 225, 235))
+
+		for _, objek in ipairs(Workspace:GetDescendants()) do
+			terapkanSaljuPadaPart(objek)
+		end
+
+		for _, item in ipairs(Lighting:GetChildren()) do
+			if item:IsA("Atmosphere") or item:IsA("Sky") then
+				item:Destroy()
+			end
+		end
+
+		Lighting.Ambient = Color3.fromRGB(160, 175, 195)
+		Lighting.OutdoorAmbient = Color3.fromRGB(185, 200, 220)
+		Lighting.Brightness = 1.5
+		Lighting.ColorShift_Top = Color3.fromRGB(210, 225, 245)
+
+		kabutSaljuAktif = Instance.new("Atmosphere")
+		kabutSaljuAktif.Density = 0.42
+		kabutSaljuAktif.Offset = 0.25
+		kabutSaljuAktif.Color = Color3.fromRGB(215, 225, 235)
+		kabutSaljuAktif.Decay = Color3.fromRGB(185, 200, 215)
+		kabutSaljuAktif.Glare = 0
+		kabutSaljuAktif.Haze = 2.5
+		kabutSaljuAktif.Parent = Lighting
+
+		awanSaljuAktif = Terrain:FindFirstChildOfClass("Clouds") or Instance.new("Clouds", Terrain)
+		awanSaljuAktif.Cover = 0.85
+		awanSaljuAktif.Density = 0.8
+		awanSaljuAktif.Color = Color3.fromRGB(220, 228, 238)
+
+		salju.Enabled = true
+
+	else
+		Terrain:SetMaterialColor(Enum.Material.Grass, warnaTerrainAsli.Grass)
+		Terrain:SetMaterialColor(Enum.Material.Ground, warnaTerrainAsli.Ground)
+		Terrain:SetMaterialColor(Enum.Material.LeafyGrass, warnaTerrainAsli.LeafyGrass)
+		Terrain:SetMaterialColor(Enum.Material.Mud, warnaTerrainAsli.Mud)
+
+		for objek, info in pairs(dataPartAsli) do
+			if objek and objek.Parent then
+				objek.Material = info.Material
+				objek.Color = info.Color
+				if objek:IsA("MeshPart") and info.TextureID ~= nil then
+					objek.TextureID = info.TextureID
+				end
+			end
+		end
+
+		for induk, surfaceClone in pairs(dataSurfaceAsli) do
+			if induk and induk.Parent and not induk:FindFirstChildOfClass("SurfaceAppearance") then
+				surfaceClone:Clone().Parent = induk
+			end
+		end
+
+		if kabutSaljuAktif then
+			kabutSaljuAktif:Destroy()
+			kabutSaljuAktif = nil
+		end
+
+		for _, itemAsli in ipairs(langitAsli) do
+			itemAsli:Clone().Parent = Lighting
+		end
+
+		Lighting.Ambient = lightingAsli.Ambient
+		Lighting.OutdoorAmbient = lightingAsli.OutdoorAmbient
+		Lighting.Brightness = lightingAsli.Brightness
+		Lighting.ColorShift_Top = lightingAsli.ColorShift_Top
+
+		if awanSaljuAktif then
+			if dataAwanAsli then
+				awanSaljuAktif.Cover = dataAwanAsli.Cover
+				awanSaljuAktif.Density = dataAwanAsli.Density
+				awanSaljuAktif.Color = dataAwanAsli.Color
+			else
+				awanSaljuAktif:Destroy()
+			end
+			awanSaljuAktif = nil
+		end
+
+		salju.Enabled = false
+	end
+end
+
+-- ==========================================
+-- 5. KEYBIND F3 UNTUK ON / OFF
+-- ==========================================
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	-- Abaikan jika pemain sedang mengetik di kolom chat
+	if gameProcessed then return end
+
+	if input.KeyCode == Enum.KeyCode.F3 then
+		setModeSalju(not modeSaljuAktif)
+	end
+end)
+
+-- Aktifkan otomatis saat pertama kali masuk (ubah ke false jika ingin mulai dari OFF)
+setModeSalju(true)

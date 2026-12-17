@@ -1,0 +1,138 @@
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+-- === PENGATURAN KEYBIND ===
+local TOGGLE_KEY = Enum.KeyCode.K -- Ganti huruf K dengan tombol lain jika mau (misal: M, H, RightControl)
+
+-- Variabel untuk menyimpan animasi yang sedang berjalan
+local currentTrack = nil
+
+-- Membuat GUI secara otomatis lewat script
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "ClientEmoteGui"
+screenGui.ResetOnSpawn = false
+screenGui.Parent = playerGui
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.new(0, 220, 0, 140)
+frame.Position = UDim2.new(0, 20, 0.5, -70)
+frame.BackgroundColor3 = Color3.fromRGB(30, 30, 35)
+frame.BorderSizePixel = 0
+frame.Visible = true -- Ubah ke false jika ingin GUI tertutup saat pertama kali masuk game
+frame.Parent = screenGui
+
+local uiCorner = Instance.new("UICorner")
+uiCorner.CornerRadius = UDim.new(0, 8)
+uiCorner.Parent = frame
+
+-- Info kecil untuk Keybind
+local titleLabel = Instance.new("TextLabel")
+titleLabel.Size = UDim2.new(1, -20, 0, 20)
+titleLabel.Position = UDim2.new(0, 10, 0, 5)
+titleLabel.BackgroundTransparency = 1
+titleLabel.TextColor3 = Color3.fromRGB(180, 180, 180)
+titleLabel.Text = "Emote Player [Tekan " .. TOGGLE_KEY.Name .. " untuk Tutup]"
+titleLabel.TextSize = 11
+titleLabel.Font = Enum.Font.Gotham
+titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+titleLabel.Parent = frame
+
+-- Input Box untuk Asset ID
+local idBox = Instance.new("TextBox")
+idBox.Size = UDim2.new(1, -20, 0, 35)
+idBox.Position = UDim2.new(0, 10, 0, 32)
+idBox.BackgroundColor3 = Color3.fromRGB(45, 45, 50)
+idBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+idBox.PlaceholderText = "Masukkan Animation ID..."
+idBox.Text = ""
+idBox.TextSize = 14
+idBox.Font = Enum.Font.Gotham
+idBox.Parent = frame
+
+local boxCorner = Instance.new("UICorner")
+boxCorner.CornerRadius = UDim.new(0, 6)
+boxCorner.Parent = idBox
+
+-- Tombol Play
+local playBtn = Instance.new("TextButton")
+playBtn.Size = UDim2.new(0.45, -5, 0, 35)
+playBtn.Position = UDim2.new(0, 10, 0, 82)
+playBtn.BackgroundColor3 = Color3.fromRGB(46, 204, 113)
+playBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+playBtn.Text = "Play"
+playBtn.TextSize = 14
+playBtn.Font = Enum.Font.GothamBold
+playBtn.Parent = frame
+
+local playCorner = Instance.new("UICorner")
+playCorner.CornerRadius = UDim.new(0, 6)
+playCorner.Parent = playBtn
+
+-- Tombol Stop
+local stopBtn = Instance.new("TextButton")
+stopBtn.Size = UDim2.new(0.45, -5, 0, 35)
+stopBtn.Position = UDim2.new(0.55, -5, 0, 82)
+stopBtn.BackgroundColor3 = Color3.fromRGB(231, 76, 60)
+stopBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+stopBtn.Text = "Stop"
+stopBtn.TextSize = 14
+stopBtn.Font = Enum.Font.GothamBold
+stopBtn.Parent = frame
+
+local stopCorner = Instance.new("UICorner")
+stopCorner.CornerRadius = UDim.new(0, 6)
+stopCorner.Parent = stopBtn
+
+-- Fungsi untuk memainkan animasi
+local function playEmote(assetId)
+	local character = player.Character or player.CharacterAdded:Wait()
+	local humanoid = character:WaitForChild("Humanoid")
+	local animator = humanoid:FindFirstChildOfClass("Animator") or Instance.new("Animator", humanoid)
+
+	if currentTrack then
+		currentTrack:Stop()
+		currentTrack:Destroy()
+	end
+
+	local cleanId = assetId:gsub("%D", "")
+	if cleanId == "" then return end
+
+	local animation = Instance.new("Animation")
+	animation.AnimationId = "rbxassetid://" .. cleanId
+
+	local success, track = pcall(function()
+		return animator:LoadAnimation(animation)
+	end)
+
+	if success and track then
+		currentTrack = track
+		currentTrack.Priority = Enum.AnimationPriority.Action
+		currentTrack:Play()
+	else
+		warn("Gagal memuat animasi! Pastikan ID benar dan tipe rig (R6/R15) sesuai.")
+	end
+end
+
+-- Event Klik Tombol
+playBtn.MouseButton1Click:Connect(function()
+	playEmote(idBox.Text)
+end)
+
+stopBtn.MouseButton1Click:Connect(function()
+	if currentTrack then
+		currentTrack:Stop()
+	end
+end)
+
+-- Event Keybind untuk Buka/Tutup GUI
+UserInputService.InputBegan:Connect(function(input, gameProcessedEvent)
+	-- Jika pemain sedang mengetik di chat atau di TextBox, abaikan keybind
+	if gameProcessedEvent then return end
+
+	if input.KeyCode == TOGGLE_KEY then
+		frame.Visible = not frame.Visible
+	end
+end)

@@ -1,0 +1,400 @@
+-- SnowTerrain V2 (LocalScript) -> StarterPlayer > StarterPlayerScripts
+-- Salju client side: terrain, pohon/part, partikel, atmosfer dingin.
+-- Toggle: K
+
+local Workspace = game:GetService("Workspace")
+local Lighting = game:GetService("Lighting")
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+
+local player = Players.LocalPlayer
+local terrain = Workspace:WaitForChild("Terrain")
+
+local CONFIG = {
+	ToggleKey = Enum.KeyCode.K,
+	AutoOn = true,
+
+	SnowParticles = true,
+	SnowAmount = 1,      -- pengali jumlah salju (0.5 = tipis, 2 = badai)
+	SnowHeight = 40,     -- tinggi area jatuhnya salju di atas kamera
+	Wind = 0.8,          -- kekuatan angin (0 = salju jatuh lurus)
+	StopWhenCovered = true, -- salju berhenti kalau ada atap di atas pemain
+
+	WhitenObjects = true, -- pohon, rumput, dan part hijau ikut bersalju
+	NatureWhiten = 0.75,  -- 0..1, seberapa putih objek "alam"
+	OtherFrost = 0.12,    -- 0..1, lapisan es tipis di part lain (0 = jangan ubah)
+
+	ColdLook = true,      -- atmosfer, tint warna, dan air jadi dingin
+}
+
+local SNOW_TINT = Color3.fromRGB(238, 244, 252)
+local FLAKE_TEXTURE = "rbxasset://textures/particles/smoke_main.dds" -- ganti dengan asset snowflake sendiri jika ada
+
+-- Warna terrain. Sengaja TIDAK putih murni (255) supaya tidak overexposed,
+-- dan batu/lereng dibuat lebih gelap supaya relief tetap terlihat.
+local SNOW_COLORS = {
+	[Enum.Material.Grass]       = Color3.fromRGB(232, 238, 247),
+	[Enum.Material.LeafyGrass]  = Color3.fromRGB(226, 233, 244),
+	[Enum.Material.Ground]      = Color3.fromRGB(205, 214, 228),
+	[Enum.Material.Mud]         = Color3.fromRGB(196, 206, 222),
+	[Enum.Material.Sand]        = Color3.fromRGB(238, 242, 249),
+	[Enum.Material.Sandstone]   = Color3.fromRGB(214, 222, 235),
+	[Enum.Material.Limestone]   = Color3.fromRGB(222, 229, 240),
+	[Enum.Material.Rock]        = Color3.fromRGB(150, 160, 176),
+	[Enum.Material.Slate]       = Color3.fromRGB(138, 150, 168),
+	[Enum.Material.Basalt]      = Color3.fromRGB(122, 133, 150),
+	[Enum.Material.Cobblestone] = Color3.fromRGB(176, 186, 202),
+	[Enum.Material.Pavement]    = Color3.fromRGB(190, 199, 213),
+	[Enum.Material.Asphalt]     = Color3.fromRGB(168, 178, 194),
+	[Enum.Material.Concrete]    = Color3.fromRGB(196, 205, 218),
+	[Enum.Material.Salt]        = Color3.fromRGB(244, 247, 252),
+	[Enum.Material.Snow]        = Color3.fromRGB(246, 249, 255),
+	[Enum.Material.Glacier]     = Color3.fromRGB(205, 228, 246),
+}
+
+local SNOW_WATER = Color3.fromRGB(105, 145, 180)
+
+---------------------------------------------------------------------
+-- Simpan nilai asli
+---------------------------------------------------------------------
+local originalColors = {}
+for material in pairs(SNOW_COLORS) do
+	local ok, col = pcall(function()
+		return terrain:GetMaterialColor(material)
+	end)
+	if ok then originalColors[material] = col end
+end
+
+local origLighting = {
+	OutdoorAmbient = Lighting.OutdoorAmbient,
+	ColorShift_Top = Lighting.ColorShift_Top,
+}
+local origWater = terrain.WaterColor
+
+local atm = Lighting:FindFirstChildOfClass("Atmosphere")
+local origAtm
+if atm then
+	origAtm = {
+		Density = atm.Density, Offset = atm.Offset, Color = atm.Color,
+		Decay = atm.Decay, Haze = atm.Haze, Glare = atm.Glare,
+	}
+else
+	atm = Instance.new("Atmosphere")
+	atm.Name = "SnowV2_Atmosphere"
+	origAtm = {
+		Density = 0, Offset = 0, Color = Color3.new(1, 1, 1),
+		Decay = Color3.new(1, 1, 1), Haze = 0, Glare = 0,
+	}
+	for k, v in pairs(origAtm) do atm[k] = v end
+	atm.Parent = Lighting
+end
+
+local bloom = Lighting:FindFirstChildOfClass("BloomEffect")
+local origBloom
+if bloom then
+	origBloom = {
+		Intensity = bloom.Intensity,
+		Threshold = bloom.Threshold,
+	}
+end
+
+local colorFx = Lighting:FindFirstChild("SnowV2_Color")
+if not colorFx then
+	colorFx = Instance.new("ColorCorrectionEffect")
+	colorFx.Name = "SnowV2_Color"
+	colorFx.Parent = Lighting
+end
+
+local SNOW_ATM = {
+	Density = 0.34, Offset = 0.25, Color = Color3.fromRGB(205, 218, 235),
+	Decay = Color3.fromRGB(170, 185, 210), Haze = 1.8, Glare = 0,
+}
+local SNOW_BLOOM = {
+	Intensity = 0.2,
+	Threshold = 2.5, -- cegah baju/topi putih ikut menyala
+}
+local NEUTRAL_FX = {Brightness = 0, Contrast = 0, Saturation = 0, TintColor = Color3.new(1, 1, 1)}
+local SNOW_FX = {Brightness = 0, Contrast = 0.06, Saturation = -0.12, TintColor = Color3.fromRGB(232, 240, 255)}
+local SNOW_LIGHT = {
+	OutdoorAmbient = Color3.fromRGB(120, 135, 155),
+	ColorShift_Top = Color3.fromRGB(225, 235, 255),
+}
+
+local function tween(obj, props, t)
+	pcall(function()
+		TweenService:Create(obj, TweenInfo.new(t or 1.5, Enum.EasingStyle.Sine), props):Play()
+	end)
+end
+
+---------------------------------------------------------------------
+-- Terrain (fade halus)
+---------------------------------------------------------------------
+local terrainToken = 0
+
+local function paintTerrain(toSnow)
+	terrainToken += 1
+	local token = terrainToken
+	task.spawn(function()
+		local start, goal = {}, {}
+		for material, snowColor in pairs(SNOW_COLORS) do
+			local ok, cur = pcall(function()
+				return terrain:GetMaterialColor(material)
+			end)
+			goal[material] = toSnow and snowColor or originalColors[material]
+			start[material] = ok and cur or goal[material]
+		end
+
+		local steps = 24
+		for i = 1, steps do
+			if token ~= terrainToken then return end
+			local a = i / steps
+			for material, g in pairs(goal) do
+				local s = start[material]
+				if g and s then
+					pcall(function()
+						terrain:SetMaterialColor(material, s:Lerp(g, a))
+					end)
+				end
+			end
+			task.wait(0.05)
+		end
+	end)
+end
+
+---------------------------------------------------------------------
+-- Pohon & part ikut bersalju
+---------------------------------------------------------------------
+local frosted = setmetatable({}, {__mode = "k"})
+local runToken = 0
+local snowOn = false
+
+local function isCharacterPart(part)
+	local model = part:FindFirstAncestorOfClass("Model")
+	while model do
+		if model:FindFirstChildOfClass("Humanoid") then return true end
+		model = model:FindFirstAncestorOfClass("Model")
+	end
+	return false
+end
+
+local function isNature(part)
+	local m = part.Material
+	if m == Enum.Material.Grass or m == Enum.Material.LeafyGrass
+		or m == Enum.Material.Ground or m == Enum.Material.Mud then
+		return true
+	end
+	local c = part.Color -- dominan hijau = daun/rumput
+	return c.G > c.R * 1.08 and c.G > c.B * 1.08
+end
+
+local function frost(inst)
+	if not inst or not inst.Parent then return end
+	if not inst:IsA("BasePart") or inst:IsA("Terrain") then return end
+	if frosted[inst] ~= nil or inst.Transparency >= 0.95 then return end
+	local cam = Workspace.CurrentCamera
+	if cam and inst:IsDescendantOf(cam) then return end
+	if isCharacterPart(inst) then return end
+
+	local amount = isNature(inst) and CONFIG.NatureWhiten or CONFIG.OtherFrost
+	if amount <= 0 then return end
+
+	frosted[inst] = inst.Color
+	inst.Color = inst.Color:Lerp(SNOW_TINT, amount)
+end
+
+local function frostAll()
+	local token = runToken
+	local list = Workspace:GetDescendants()
+	for i, inst in ipairs(list) do
+		if token ~= runToken or not snowOn then return end
+		frost(inst)
+		if i % 250 == 0 then task.wait() end
+	end
+end
+
+local function unfrostAll()
+	for part, color in pairs(frosted) do
+		if part.Parent then part.Color = color end
+	end
+	table.clear(frosted)
+end
+
+Workspace.DescendantAdded:Connect(function(inst)
+	if snowOn and CONFIG.WhitenObjects and inst:IsA("BasePart") then
+		task.delay(0.3, frost, inst)
+	end
+end)
+
+---------------------------------------------------------------------
+-- Partikel salju
+---------------------------------------------------------------------
+local snowPart, flakes, dust, renderConn
+local checkTimer = 0
+local rayParams = RaycastParams.new()
+rayParams.FilterType = Enum.RaycastFilterType.Exclude
+
+local function makeEmitter(name, props)
+	local e = Instance.new("ParticleEmitter")
+	e.Name = name
+	e.Texture = FLAKE_TEXTURE
+	e.Shape = Enum.ParticleEmitterShape.Box
+	e.ShapeStyle = Enum.ParticleEmitterShapeStyle.Volume
+	e.EmissionDirection = Enum.NormalId.Bottom
+	e.Orientation = Enum.ParticleOrientation.FacingCamera
+	e.LockedToPart = false
+	e.Color = ColorSequence.new(Color3.new(1, 1, 1))
+	e.LightInfluence = 0.5
+	e.Rotation = NumberRange.new(0, 360)
+	e.RotSpeed = NumberRange.new(-40, 40)
+	for k, v in pairs(props) do e[k] = v end
+	return e
+end
+
+local function isCovered()
+	local char = player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local cam = Workspace.CurrentCamera
+	local origin = root and root.Position or (cam and cam.CFrame.Position)
+	if not origin then return false end
+
+	local filter = {snowPart}
+	if char then table.insert(filter, char) end
+	rayParams.FilterDescendantsInstances = filter
+
+	local hit = Workspace:Raycast(origin, Vector3.new(0, 80, 0), rayParams)
+	return hit ~= nil and hit.Instance.CanCollide and hit.Instance.Transparency < 0.9
+end
+
+local function createSnow()
+	if snowPart then return end
+
+	snowPart = Instance.new("Part")
+	snowPart.Name = "SnowEmitterPart"
+	snowPart.Anchored = true
+	snowPart.CanCollide = false
+	snowPart.CanQuery = false
+	snowPart.CanTouch = false
+	snowPart.CastShadow = false
+	snowPart.Transparency = 1
+	snowPart.Size = Vector3.new(120, 1, 120)
+
+	local fade = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 1),
+		NumberSequenceKeypoint.new(0.1, 0.15),
+		NumberSequenceKeypoint.new(0.85, 0.25),
+		NumberSequenceKeypoint.new(1, 1),
+	})
+
+	-- serpihan besar, jatuh pelan
+	flakes = makeEmitter("Flakes", {
+		Size = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.35, 0.15),
+			NumberSequenceKeypoint.new(1, 0.35, 0.15),
+		}),
+		Transparency = fade,
+		Lifetime = NumberRange.new(8, 10),
+		Rate = 80 * CONFIG.SnowAmount,
+		Speed = NumberRange.new(5, 8),
+		SpreadAngle = Vector2.new(12, 12),
+	})
+	flakes.Parent = snowPart
+
+	-- butiran kecil, lebih cepat (memberi kesan kedalaman)
+	dust = makeEmitter("Dust", {
+		Size = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0.12, 0.05),
+			NumberSequenceKeypoint.new(1, 0.12, 0.05),
+		}),
+		Transparency = fade,
+		Lifetime = NumberRange.new(6, 8),
+		Rate = 160 * CONFIG.SnowAmount,
+		Speed = NumberRange.new(9, 13),
+		SpreadAngle = Vector2.new(18, 18),
+	})
+	dust.Parent = snowPart
+
+	snowPart.Parent = Workspace.CurrentCamera
+
+	renderConn = RunService.RenderStepped:Connect(function(dt)
+		local cam = Workspace.CurrentCamera
+		if not snowPart or not cam then return end
+		if snowPart.Parent ~= cam then snowPart.Parent = cam end
+
+		snowPart.CFrame = CFrame.new(cam.CFrame.Position + Vector3.new(0, CONFIG.SnowHeight, 0))
+
+		-- angin yang berubah pelan-pelan
+		local t = os.clock()
+		local wind = Vector3.new(
+			math.noise(t * 0.07, 0.3) * 2 * CONFIG.Wind,
+			0,
+			math.noise(5.1, t * 0.07) * 2 * CONFIG.Wind
+		)
+		flakes.Acceleration = wind
+		dust.Acceleration = wind * 1.5
+
+		-- berhenti kalau ada atap
+		if CONFIG.StopWhenCovered then
+			checkTimer += dt
+			if checkTimer >= 0.25 then
+				checkTimer = 0
+				local covered = isCovered()
+				flakes.Enabled = not covered
+				dust.Enabled = not covered
+			end
+		end
+	end)
+end
+
+local function destroySnow()
+	if renderConn then renderConn:Disconnect() renderConn = nil end
+	if snowPart then snowPart:Destroy() end
+	snowPart, flakes, dust = nil, nil, nil
+end
+
+---------------------------------------------------------------------
+-- Toggle (Keybind saja, tanpa GUI)
+---------------------------------------------------------------------
+local function setSnow(state)
+	if state == snowOn then return end
+	snowOn = state
+	runToken += 1
+
+	paintTerrain(state)
+
+	if CONFIG.ColdLook then
+		tween(atm, state and SNOW_ATM or origAtm)
+		tween(colorFx, state and SNOW_FX or NEUTRAL_FX)
+		tween(Lighting, state and SNOW_LIGHT or origLighting)
+		tween(terrain, {WaterColor = state and SNOW_WATER or origWater})
+		if bloom and origBloom then
+			tween(bloom, state and SNOW_BLOOM or origBloom)
+		end
+	end
+
+	if CONFIG.WhitenObjects then
+		if state then
+			task.spawn(frostAll)
+		else
+			unfrostAll()
+		end
+	end
+
+	if CONFIG.SnowParticles then
+		if state then createSnow() else destroySnow() end
+	end
+
+	print("Mode Salju:", snowOn and "ON" or "OFF")
+end
+
+UserInputService.InputBegan:Connect(function(input, gpe)
+	if gpe then return end
+	if input.KeyCode == CONFIG.ToggleKey then
+		setSnow(not snowOn)
+	end
+end)
+
+if CONFIG.AutoOn then
+	setSnow(true)
+end
